@@ -1,0 +1,155 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.optim as optim
+from torchvision import datasets, transforms
+from torch.utils.data import DataLoader, random_split
+import matplotlib.pyplot as plt
+
+# Converts each image into a tensor
+# Normalizes RGB values to a range around 0 (centered data helps learning).
+transform = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+])
+
+#Downloads training and test sets of CIFAR-10.
+train_data = datasets.CIFAR10(root="data", train=True, download=True, transform=transform)
+test_data = datasets.CIFAR10(root="data", train=False, download=True, transform=transform)
+
+
+# Split training data into train and validation
+#80% of training data is for actual training. 
+#20% is for validation (to check how well model is learning, without cheating with test data).
+train_size = int(0.8 * len(train_data))
+val_size = len(train_data) - train_size
+train_dataset, val_dataset = random_split(train_data, [train_size, val_size])
+
+
+#DataLoader breaks data into batches of 128 images.
+#shuffle=True randomizes training data to reduce overfitting.
+train_loader = DataLoader(train_dataset, batch_size=128, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=128, shuffle=False)
+test_loader = DataLoader(test_data, batch_size=128, shuffle=False)
+
+
+
+# CNN Model with 3 Conv Layers, 3 Linear Layers, Dropout
+class CIFAR10_CNN(nn.Module):
+    def __init__(self):
+        super(CIFAR10_CNN, self).__init__()
+        # Convolutional layers (with 5x5 kernels)
+        #Conv layers extract features from the image (edges, shapes).
+        self.conv1 = nn.Conv2d(3, 32, kernel_size=5, padding=2)
+        #size = 5 means 5 x 5 filter slides over image pixels
+        self.conv2 = nn.Conv2d(32, 64, kernel_size=5, padding=2)
+        self.conv3 = nn.Conv2d(64, 128, kernel_size=5, padding=2)
+        #reduces width and height by 2x (shrinks the image) 
+        self.pool = nn.MaxPool2d(2, 2)
+
+        # Dropout layers
+        # Randomly turns off 50% of neurons during training. Helps prevent overfitting (model memorizing instead of learning)
+        self.dropout = nn.Dropout(0.5)
+
+        # Linear layers
+        #fc1 takes the flattened image (128 filters × 4 × 4 size) into a fully connected layer 
+        # Then another FC layer, then the final output.
+        # Output has 10 classes for CIFAR-10 categories.
+        self.fc1 = nn.Linear(128 * 4 * 4, 256)
+        self.fc2 = nn.Linear(256, 128)
+        self.fc3 = nn.Linear(128, 10)
+
+
+    # Applies convolution → ReLU → pooling 3 times.
+    # ReLU makes sure only positive signals go forward.
+    def forward(self, x):
+        x = self.pool(F.relu(self.conv1(x)))  # 32x32 → 16x16
+        x = self.pool(F.relu(self.conv2(x)))  # 16x16 → 8x8
+        x = self.pool(F.relu(self.conv3(x)))  # 8x8 → 4x4
+        # Flattens the 3D image data into a long row of numbers so it can go into linear layers     
+        x = x.view(-1, 128 * 4 * 4)           
+        # Applies dropout and activation function in fully connected layer 
+        # Last layer outputs raw scores for 10 classes (not probabilities yet) 
+        x = self.dropout(F.relu(self.fc1(x)))
+        x = self.dropout(F.relu(self.fc2(x)))
+        x = self.fc3(x)
+        return x
+
+
+# Train Function
+# Loops through training data, calculates predictions, compares with true labels, updates weights using backpropagation
+def train(model, loader, optimizer, criterion, device):
+    model.train()
+    total_loss = 0
+    for inputs, labels in loader:
+        inputs, labels = inputs.to(device), labels.to(device)
+        optimizer.zero_grad()
+        outputs = model(inputs)
+        loss = criterion(outputs, labels)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+    return total_loss / len(loader)
+
+
+# Evaluation Function
+# Sets the model to eval mode (so dropout is off).
+# Loops through val/test data to check loss and accuracy 
+def evaluate(model, loader, criterion, device):
+    model.eval()
+    total_loss = 0
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        for inputs, labels in loader:
+            inputs, labels = inputs.to(device), labels.to(device)
+            outputs = model(inputs)
+            loss = criterion(outputs, labels)
+            total_loss += loss.item()
+            _, predicted = torch.max(outputs.data, 1)
+            total += labels.size(0)
+            correct += (predicted == labels).sum().item()
+    accuracy = 100 * correct / total
+    return total_loss / len(loader), accuracy
+
+
+# Training Loop
+# Sends model to GPU if available, Uses CrossEntropy for classification, Adam optimizer adjusts weights based on gradients.
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = CIFAR10_CNN().to(device)
+criterion = nn.CrossEntropyLoss()
+optimizer = optim.Adam(model.parameters(), lr=0.001)
+
+train_losses = []
+val_accuracies = []
+
+
+# Repeats training for 15 epochs
+# Saves loss/accuracy to plot later. Prints your progress.
+for epoch in range(15):
+    train_loss = train(model, train_loader, optimizer, criterion, device)
+    val_loss, val_acc = evaluate(model, val_loader, criterion, device)
+    train_losses.append(train_loss)
+    val_accuracies.append(val_acc)
+    print(f"Epoch {epoch+1}: Train Loss={train_loss:.4f}, Val Acc={val_acc:.2f}%")
+
+
+# Plotting
+# Graphs how training loss and validation accuracy change over time. Helps to see if model is improving or overfitting
+plt.figure(figsize=(12, 5))
+plt.subplot(1, 2, 1)
+plt.plot(train_losses, label="Train Loss")
+plt.title("Training Loss")
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.legend()
+
+plt.subplot(1, 2, 2)
+plt.plot(val_accuracies, label="Validation Accuracy", color="orange")
+plt.title("Validation Accuracy")
+plt.xlabel("Epoch")
+plt.ylabel("Accuracy (%)")
+plt.legend()
+
+plt.tight_layout()
+plt.show()
